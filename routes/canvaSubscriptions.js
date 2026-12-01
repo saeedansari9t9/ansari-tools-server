@@ -254,22 +254,29 @@ router.get('/', async (req, res) => {
     }
 
     // Search by email if provided
-    if (search) {
-      query.email = { $regex: search, $options: 'i' };
+    if (search && String(search).trim()) {
+      const escapedSearch = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.email = { $regex: escapedSearch, $options: 'i' };
     }
 
-    const subscriptions = await CanvaSubscription.find(query)
-      .sort({ createdAt: -1 })
-      .limit(limit * 1)
-      .skip((page - 1) * limit)
-      .exec();
+    const fetchAll = String(limit).toLowerCase() === 'all';
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const parsedLimit = fetchAll ? null : Math.max(1, parseInt(limit, 10) || 10);
 
-    const total = await CanvaSubscription.countDocuments(query);
+    let cursor = CanvaSubscription.find(query).sort({ createdAt: -1 });
+    if (!fetchAll) {
+      cursor = cursor.limit(parsedLimit).skip((parsedPage - 1) * parsedLimit);
+    }
+
+    const [subscriptions, total] = await Promise.all([
+      cursor.lean().exec(),
+      CanvaSubscription.countDocuments(query)
+    ]);
 
     res.json({
       subscriptions,
-      totalPages: Math.ceil(total / limit),
-      currentPage: page,
+      totalPages: fetchAll ? 1 : Math.ceil(total / parsedLimit),
+      currentPage: fetchAll ? 1 : parsedPage,
       total
     });
   } catch (error) {

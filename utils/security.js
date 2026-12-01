@@ -70,10 +70,15 @@ function verifyUserToken(token) {
 }
 
 function adminCookieOptions() {
+  const configuredSameSite = (process.env.ADMIN_COOKIE_SAMESITE || '').trim().toLowerCase();
+  const sameSite = ['strict', 'lax', 'none'].includes(configuredSameSite)
+    ? configuredSameSite
+    : 'lax';
+
   const options = {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'strict',
+    secure: process.env.NODE_ENV === 'production' || sameSite === 'none',
+    sameSite,
     path: '/',
     maxAge: ADMIN_SESSION_MS,
   };
