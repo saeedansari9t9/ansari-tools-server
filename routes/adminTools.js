@@ -4,9 +4,14 @@ const router = express.Router();
 const User = require("../models/User");
 const Tool = require("../models/Tool");
 const UserTool = require("../models/UserTool");
+const ToolHistory = require("../models/ToolHistory");
 
 const adminAuth = require("../middleware/adminAuth");
 const Tutorial = require("../models/Tutorial");
+const {
+  getUsersWithToolSummaries,
+  backfillLegacyHistoryIfNeeded,
+} = require("../utils/userToolsHelper");
 
 function serializeAdminTool(tool) {
   const value = tool.toObject();
@@ -81,6 +86,21 @@ router.post("/assign-tool", adminAuth, async (req, res) => {
     const tool = await Tool.findOne({ slug });
     if (!tool) return res.status(404).json({ message: "Tool not found" });
 
+    const existing = await UserTool.findOne({ user: user._id, tool: tool._id });
+    const now = new Date();
+    let action = "assigned";
+    let previousExpiresAt = null;
+
+    if (existing) {
+      previousExpiresAt = existing.expiresAt;
+      const wasExpired =
+        existing.status === "expired" ||
+        (existing.expiresAt ? new Date(existing.expiresAt) <= now : false);
+      action = wasExpired ? "renewed" : "extended";
+
+      await backfillLegacyHistoryIfNeeded(existing, user, tool, now);
+    }
+
     // create/update
     const record = await UserTool.findOneAndUpdate(
       { user: user._id, tool: tool._id },
@@ -88,8 +108,21 @@ router.post("/assign-tool", adminAuth, async (req, res) => {
       { new: true, upsert: true }
     );
 
+    await ToolHistory.create({
+      user: user._id,
+      tool: tool._id,
+      toolName: tool.name,
+      toolSlug: tool.slug,
+      toolImage: tool.image || "",
+      action,
+      startedAt: now,
+      expiresAt: record.expiresAt,
+      previousExpiresAt,
+    });
+
     return res.json({
       message: "Tool assigned successfully",
+      action,
       username: user.username,
       tool: tool.name,
       toolSlug: tool.slug,
@@ -135,6 +168,21 @@ router.delete("/unassign-tool", adminAuth, async (req, res) => {
       return res.status(404).json({ message: "Assignment not found" });
     }
 
+    const now = new Date();
+    await backfillLegacyHistoryIfNeeded(deleted, user, tool, now);
+
+    await ToolHistory.create({
+      user: user._id,
+      tool: tool._id,
+      toolName: tool.name,
+      toolSlug: tool.slug,
+      toolImage: tool.image || "",
+      action: "removed",
+      startedAt: now,
+      expiresAt: deleted.expiresAt,
+      previousExpiresAt: deleted.expiresAt,
+    });
+
     return res.json({
       message: "Tool unassigned successfully",
       username: user.username,
@@ -150,53 +198,8 @@ router.delete("/unassign-tool", adminAuth, async (req, res) => {
 // ✅ GET users with their assigned tools (for Admin UI table)
 router.get("/users-with-tools", adminAuth, async (req, res) => {
   try {
-    const users = await User.find({})
-      .select("_id username name role createdAt")
-      .sort({ createdAt: -1 });
-
-    const now = new Date();
-
-    const rows = await UserTool.find({})
-      .populate("tool", "name slug image accessUrl")
-      .populate("user", "username name")
-      .sort({ createdAt: -1 });
-
-    // group by userId
-    const map = new Map();
-    rows.forEach((r) => {
-      const uid = String(r.user?._id || r.user);
-      if (!uid) return;
-      if (!map.has(uid)) map.set(uid, []);
-      map.get(uid).push({
-        id: r._id,
-        status: r.status,
-        expiresAt: r.expiresAt,
-        isExpired: r.expiresAt ? new Date(r.expiresAt) <= now : false,
-        tool: r.tool,
-      });
-    });
-
-    const result = users.map((u) => {
-      const assigned = map.get(String(u._id)) || [];
-      const activeCount = assigned.filter(
-        (a) => a.status === "active" && !a.isExpired
-      ).length;
-
-      return {
-        _id: u._id,
-        username: u.username,
-        name: u.name,
-        role: u.role,
-        tools: assigned,
-        summary: {
-          total: assigned.length,
-          active: activeCount,
-          none: assigned.length === 0,
-        },
-      };
-    });
-
-    return res.json({ users: result });
+    const users = await getUsersWithToolSummaries();
+    return res.json({ users });
   } catch (err) {
     console.error("GET /admin/users-with-tools error:", err);
     return res.status(500).json({ message: "Server error" });

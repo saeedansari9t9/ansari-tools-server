@@ -1,16 +1,21 @@
 const router = require("express").Router();
 const userAuth = require("../middleware/userAuth");
 const UserTool = require("../models/UserTool");
+const ToolHistory = require("../models/ToolHistory");
 const Admin = require("../models/Admin"); // optional, not needed
 const User = require("../models/User");   // ✅ your users collection model
 const adminAuth = require("../middleware/adminAuth"); // ✅ already exists
 const Tutorial = require("../models/Tutorial");
 const { signUserToken, validateStrongPassword } = require('../utils/security');
+const {
+  getUsersWithToolSummaries,
+  buildPlanHistoryItems,
+} = require("../utils/userToolsHelper");
 
 // 🔹 current user info
 router.get("/me", userAuth, async (req, res) => {
   try {
-    const user = await User.findById(req.user.userId).select("name username role");
+    const user = await User.findById(req.user.userId).select("name username role createdAt");
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
@@ -18,7 +23,8 @@ router.get("/me", userAuth, async (req, res) => {
       userId: user._id,
       name: user.name,
       username: user.username,
-      role: user.role
+      role: user.role,
+      createdAt: user.createdAt,
     });
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
@@ -35,25 +41,55 @@ router.get("/my-tools", userAuth, async (req, res) => {
     expiresAt: { $gt: now },
   }).populate("tool");
 
-  const tools = rows.map((r) => ({
-    id: r._id,
-    name: r.tool.name,
-    slug: r.tool.slug,
-    image: r.tool.image,
-    accessUrl: r.tool.accessUrl,
-    expiresAt: r.expiresAt,
-  }));
+  const tools = rows
+    .filter((r) => r.tool)
+    .map((r) => ({
+      id: r._id,
+      name: r.tool.name,
+      slug: r.tool.slug,
+      image: r.tool.image,
+      accessUrl: r.tool.accessUrl,
+      assignedAt: r.updatedAt || r.createdAt,
+      firstAssignedAt: r.createdAt,
+      createdAt: r.createdAt,
+      expiresAt: r.expiresAt,
+    }));
 
   res.json({ tools });
 });
 
-// 🔹 ADMIN: get all users (with lock status)
+// 🔹 user's subscription assignment & renewal history
+router.get("/plan-history", userAuth, async (req, res) => {
+  try {
+    const [historyRows, userToolRows] = await Promise.all([
+      ToolHistory.find({ user: req.user.userId })
+        .populate("tool", "name slug image")
+        .sort({ startedAt: -1, createdAt: -1 })
+        .lean(),
+      UserTool.find({ user: req.user.userId })
+        .populate("tool", "name slug image")
+        .lean(),
+    ]);
+
+    const history = buildPlanHistoryItems(historyRows, userToolRows);
+    const summary = {
+      totalEvents: history.length,
+      renewalsCount: history.filter((h) => h.action === "renewed" || h.action === "extended").length,
+      expiredCount: history.filter((h) => h.status === "expired").length,
+      activeCount: history.filter((h) => h.status === "active").length,
+    };
+
+    return res.json({ history, summary });
+  } catch (err) {
+    console.error("Get plan history error:", err);
+    return res.status(500).json({ message: "Failed to load subscription history" });
+  }
+});
+
+// 🔹 ADMIN: get all users (with lock status and assigned tools summary)
 router.get("/", adminAuth, async (req, res) => {
   try {
-    const users = await User.find()
-      .select("-password")
-      .sort({ createdAt: -1 });
-
+    const users = await getUsersWithToolSummaries();
     return res.json({ users });
   } catch (err) {
     return res.status(500).json({ message: "Failed to load users", error: err.message });
@@ -162,6 +198,8 @@ router.delete("/:id", adminAuth, async (req, res) => {
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
+    await UserTool.deleteMany({ user: user._id });
+    await ToolHistory.deleteMany({ user: user._id });
     return res.json({ message: "User deleted successfully" });
   } catch (err) {
     console.error("Delete user error:", err);
