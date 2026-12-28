@@ -14,6 +14,7 @@ const authRoutes = require("./routes/auth");
 const salesRoutes = require("./routes/sales");
 const expensesRoutes = require("./routes/expenses");
 const adminTools = require("./routes/adminTools");
+const siteSettingsRoutes = require("./routes/siteSettings");
 const { connectDB } = require("./src/db");
 const { getAllowedOrigins, validateRuntimeSecrets } = require('./utils/security');
 
@@ -89,6 +90,7 @@ app.use("/api/products", checkDBConnection, productRoutes);
 app.use("/api/canva-subscriptions", noStore, checkDBConnection, canvaSubscriptionRoutes);
 app.use("/api/admins", noStore, checkDBConnection, adminRoutes);
 app.use("/api/sales", noStore, checkDBConnection, salesRoutes);
+app.use("/api/site-settings", noStore, checkDBConnection, siteSettingsRoutes);
 
 app.use("/api", checkDBConnection, require("./routes/tools"));
 app.use("/api/user", checkDBConnection, require("./routes/userDashboard"));
